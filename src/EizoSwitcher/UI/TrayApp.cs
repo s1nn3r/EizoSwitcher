@@ -345,6 +345,13 @@ internal sealed class OverlayWindow : Window
             var hwnd = new WindowInteropHelper(this).Handle;
             SetWindowLong(hwnd, -20, GetWindowLong(hwnd, -20) | 0x08000000 /* WS_EX_NOACTIVATE */ | 0x00000080 /* WS_EX_TOOLWINDOW */);
             SetWindowPos(hwnd, new IntPtr(-1) /* HWND_TOPMOST */, display_.X, display_.Y, display_.Width, display_.Height, 0x0010 /* SWP_NOACTIVATE */);
+
+            // the taskbar is topmost too and Explorer raises it above us now and then – with an auto-hiding
+            // taskbar that shows as a thin line at the edge, so keep putting the overlay back on top
+            var keepOnTop = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+            keepOnTop.Tick += (_, _) => SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 /* SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE */);
+            keepOnTop.Start();
+            Closed += (_, _) => keepOnTop.Stop();
         };
     }
 }
