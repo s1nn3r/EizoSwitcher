@@ -375,7 +375,7 @@ internal sealed class SettingsWindow : Window
 
     // ================================================================= Games
 
-    private CheckBox gamesEnabled_ = null!, gExclusive_ = null!, gBorderless_ = null!, gWinList_ = null!, gLibraries_ = null!;
+    private CheckBox gamesEnabled_ = null!, gExclusive_ = null!, gBorderless_ = null!, gWinList_ = null!, gLibraries_ = null!, gCursor_ = null!;
     private ListBox extraFolders_ = null!;
     private ListBox exclusions_ = null!;
 
@@ -387,6 +387,7 @@ internal sealed class SettingsWindow : Window
         gBorderless_ = Ui.Toggle(g.DetectBorderlessFullscreen, Changed);
         gWinList_ = Ui.Toggle(g.UseWindowsGameList, Changed);
         gLibraries_ = Ui.Toggle(g.UseLauncherLibraries, Changed);
+        gCursor_ = Ui.Toggle(g.ConfineCursor, Changed);
 
         var items = new List<UIElement>
         {
@@ -404,6 +405,9 @@ internal sealed class SettingsWindow : Window
         }
         items.Add(Ui.Caption(L.T("Tipp: Nebenbildschirme auf „Schwarz“ oder „Ausschalten“ stellen, damit sie nicht ablenken.",
                                  "Tip: set secondary displays to \"Black\" or \"Turn off\" so they don't distract.")));
+        items.Add(Ui.Setting(Icons.Mouse, L.T("Maus auf dem Spielmonitor halten", "Keep the mouse on the game's display"),
+            L.T("Sonst wandert sie bei vielen Spielen auf die Nebenbildschirme, und Klicks gehen daneben. Mit Alt+Tab ist sie wieder frei.",
+                "Otherwise it wanders onto the other displays in many games and clicks miss. Alt+Tab frees it."), gCursor_));
 
         items.Add(Ui.Section(L.T("So werden Spiele erkannt", "How games are detected")));
         items.Add(Ui.Setting(Icons.FullScreen, L.T("Exklusiver Vollbildmodus (DirectX)", "Exclusive fullscreen (DirectX)"),
@@ -764,6 +768,7 @@ internal sealed class SettingsWindow : Window
             g.DetectBorderlessFullscreen = gBorderless_.IsChecked == true;
             g.UseWindowsGameList = gWinList_.IsChecked == true;
             g.UseLauncherLibraries = gLibraries_.IsChecked == true;
+            g.ConfineCursor = gCursor_.IsChecked == true;
             foreach (var (id, box) in gameBoxes_)
             {
                 string t = Ui.Token(box);

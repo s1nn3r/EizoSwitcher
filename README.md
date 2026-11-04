@@ -88,6 +88,8 @@ Click *Running program …* and pick the program from the list (it has to be run
 
 Here you choose what each display does while a game is running. I use sRGB on the main display and black on the other one. Program rules take precedence over game detection.
 
+Many games don't keep the mouse on their own display, even in fullscreen, so it can drift onto a blanked screen and your clicks miss the game. Turn on *Keep the mouse on the game's display* to hold it there while the game is in front. Alt+Tab, the taskbar or the Start menu free it again.
+
 Some programs fill the whole screen without being games, for example a browser or a video player in fullscreen. EizoSwitcher ignores the programs listed under *Never treat as a game* at the bottom of this page. Browsers, video players, code editors, chat apps, Remote Desktop and virtual machines are already on the list. You add a program with *Running program …* or *Choose executable …* and remove it with *Remove* or the Del key. *Reset list* brings back the default entries.
 
 If a program is still mistaken for a game, right-click the tray icon while it's detected and choose *Never treat "…" as a game*.

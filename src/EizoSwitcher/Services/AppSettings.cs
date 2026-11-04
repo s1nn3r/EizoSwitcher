@@ -43,6 +43,8 @@ public sealed class GameSettings
     public bool DetectBorderlessFullscreen { get; set; } = true;
     public bool UseWindowsGameList { get; set; } = true;
     public bool UseLauncherLibraries { get; set; } = true;
+    /// <summary>Keep the mouse on the game's monitor while the game is in front.</summary>
+    public bool ConfineCursor { get; set; }
     public Dictionary<string, string> Actions { get; set; } = [];
     public List<string> ExtraFolders { get; set; } = [];
     public List<string> ExcludedProcesses { get; set; } = [.. DefaultExclusions];

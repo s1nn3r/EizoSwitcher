@@ -22,6 +22,7 @@ public sealed class SwitchEngine : IDisposable
     private readonly DisplayService displays_;
     private readonly IBlackout blackout_;
     private readonly ForegroundWatcher foreground_ = new();
+    private readonly CursorLock cursor_ = new();
     private readonly Dictionary<string, string> applied_ = [];          // display id -> action last applied
     private readonly HashSet<string> blackShown_ = [];
     private readonly Dictionary<string, (DisplayInfo Display, string Method)> off_ = [];
@@ -159,6 +160,9 @@ public sealed class SwitchEngine : IDisposable
         }
 
         if (offChanged) ApplyOff();
+
+        // only while the game itself is in front: taskbar, start menu and Alt+Tab free the mouse
+        cursor_.Set(game != null && fg != null && s.Games.ConfineCursor && !s.Paused ? fg.Window : IntPtr.Zero);
 
         if (pending_.Count > 0)
         {
@@ -310,6 +314,7 @@ public sealed class SwitchEngine : IDisposable
     {
         timer_?.Dispose();
         foreground_.Dispose();
+        cursor_.Dispose();
         RestoreAll();
     }
 }

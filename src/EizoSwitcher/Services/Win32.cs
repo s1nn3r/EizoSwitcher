@@ -55,6 +55,20 @@ internal static partial class Win32
         return r.Left <= mi.rcMonitor.Left && r.Top <= mi.rcMonitor.Top && r.Right >= mi.rcMonitor.Right && r.Bottom >= mi.rcMonitor.Bottom;
     }
 
+    // --- cursor -------------------------------------------------------------
+    [DllImport("user32.dll")] public static extern bool ClipCursor(ref RECT r);
+    [DllImport("user32.dll", EntryPoint = "ClipCursor")] private static extern bool ClipCursor(IntPtr none);
+    [DllImport("user32.dll")] public static extern bool GetClipCursor(out RECT r);
+
+    public static bool ReleaseCursor() => ClipCursor(IntPtr.Zero);
+
+    /// <summary>Bounds of the monitor a window is on (physical pixels).</summary>
+    public static RECT? MonitorBounds(IntPtr hwnd)
+    {
+        var mi = new MONITORINFOEX { cbSize = Marshal.SizeOf<MONITORINFOEX>() };
+        return GetMonitorInfo(MonitorFromWindow(hwnd, 2), ref mi) ? mi.rcMonitor : null;
+    }
+
     // --- monitors ----------------------------------------------------------
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
 

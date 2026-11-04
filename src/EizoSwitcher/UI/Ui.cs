@@ -24,6 +24,7 @@ internal static class Icons
     public const string Document = "", Globe = "", Theme = "", Bell = "", Timer = "";
     public const string Download = "", Sync = "", Info = "", Heart = "", FullScreen = "";
     public const string Window = "", Library = "", Blocked = "", Search = "", Play = "";
+    public const string Mouse = "";
     public const string Check = "", Repeat = "", Pause = "", Close = "", Reset = "";
 }
 
