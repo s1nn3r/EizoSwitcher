@@ -28,6 +28,10 @@ public static class Updater
     public const string AssetName = "EizoSwitcher-win-x64.zip";
     public const string SetupName = "EizoSwitcher-Setup.exe";
     private static readonly string[] Executables = ["EizoSwitcher.exe", "eizoswitch.exe"];
+    private static readonly HashSet<string> AllowedZipFiles = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "EizoSwitcher.exe", "eizoswitch.exe", "LICENSE",
+    };
 
     private static readonly HttpClient http_ = CreateClient();
 
@@ -86,6 +90,14 @@ public static class Updater
 
         string extracted = Path.Combine(work, "files");
         ZipFile.ExtractToDirectory(zipPath, extracted);
+        if (Directory.EnumerateDirectories(extracted).Any())
+            throw new InvalidDataException("Unexpected directory in update package");
+        var files = Directory.EnumerateFiles(extracted).ToList();
+        foreach (var f in files)
+        {
+            if (!AllowedZipFiles.Contains(Path.GetFileName(f)))
+                throw new InvalidDataException($"Unexpected file in update package: {Path.GetFileName(f)}");
+        }
         foreach (var name in Executables.Where(n => File.Exists(Path.Combine(extracted, n))))
             VerifySignature(exe, Path.Combine(extracted, name));
         if (!File.Exists(Path.Combine(extracted, "EizoSwitcher.exe")))
@@ -93,9 +105,10 @@ public static class Updater
 
         // swap files: running executables can be renamed, not overwritten
         var replaced = new List<string>();
+        var created = new List<string>();
         try
         {
-            foreach (var src in Directory.EnumerateFiles(extracted))
+            foreach (var src in files)
             {
                 string target = Path.Combine(dir, Path.GetFileName(src));
                 if (File.Exists(target))
@@ -104,12 +117,19 @@ public static class Updater
                     File.Move(target, target + ".old");
                     replaced.Add(target);
                 }
+                else
+                {
+                    created.Add(target);
+                }
                 File.Copy(src, target, true);
             }
         }
         catch
         {
-            foreach (var t in replaced) { File.Delete(t); File.Move(t + ".old", t); }
+            foreach (var t in created)
+                try { if (File.Exists(t)) File.Delete(t); } catch (IOException) { }
+            foreach (var t in replaced)
+                try { if (File.Exists(t)) File.Delete(t); if (File.Exists(t + ".old")) File.Move(t + ".old", t); } catch (IOException) { }
             throw;
         }
 
@@ -121,22 +141,33 @@ public static class Updater
 
     private static async Task<string> DownloadAsync(string url, string? hashUrl, string target, CancellationToken ct)
     {
+        if (string.IsNullOrEmpty(hashUrl))
+            throw new InvalidDataException(L.T("Prüfsumme des Updates stimmt nicht.", "Update checksum mismatch."));
+
         await using (var file = File.Create(target))
         await using (var stream = await http_.GetStreamAsync(url, ct))
             await stream.CopyToAsync(file, ct);
-        if (hashUrl != null)
-        {
-            string expected = (await http_.GetStringAsync(hashUrl, ct)).Split((char[])[' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries)[0];
-            string actual = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(target, ct)));
-            if (!actual.Equals(expected, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException(L.T("Prüfsumme des Updates stimmt nicht.", "Update checksum mismatch."));
-        }
+
+        string[] parts = (await http_.GetStringAsync(hashUrl, ct)).Split((char[])[' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0)
+            throw new InvalidDataException(L.T("Prüfsumme des Updates stimmt nicht.", "Update checksum mismatch."));
+
+        string actual = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(target, ct)));
+        if (!actual.Equals(parts[0], StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException(L.T("Prüfsumme des Updates stimmt nicht.", "Update checksum mismatch."));
         return target;
     }
 
-    /// <summary>Removes *.old files left over from the previous update.</summary>
+    /// <summary>Removes *.old files and temp folders left over from a previous update.</summary>
     public static void CleanupOldFiles()
     {
+        try
+        {
+            foreach (var tempDir in Directory.EnumerateDirectories(Path.GetTempPath(), "EizoSwitcher-update-*"))
+                try { Directory.Delete(tempDir, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+
         string? dir = Path.GetDirectoryName(Environment.ProcessPath);
         if (dir == null) return;
         for (int attempt = 0; attempt < 10; attempt++)
@@ -165,7 +196,7 @@ public static class Updater
     private static string? Publisher(string file)
     {
 #pragma warning disable SYSLIB0057 // CreateFromSignedFile is the only managed way to read the Authenticode signer
-        try { return X509Certificate.CreateFromSignedFile(file).Subject; }
+        try { using var cert = X509Certificate.CreateFromSignedFile(file); return cert.Subject; }
         catch (CryptographicException) { return null; }
 #pragma warning restore SYSLIB0057
     }
@@ -220,9 +251,10 @@ internal static class Authenticode
             {
                 cbStruct = (uint)Marshal.SizeOf<WINTRUST_DATA>(),
                 dwUIChoice = 2,          // WTD_UI_NONE
-                fdwRevocationChecks = 0, // WTD_REVOKE_NONE
+                fdwRevocationChecks = 1, // WTD_REVOKE_WHOLECHAIN
                 dwUnionChoice = 1,       // WTD_CHOICE_FILE
                 pFile = pFile,
+                dwProvFlags = 0x00000080, // WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT
             };
             var action = GenericVerifyV2;
             return WinVerifyTrust(new IntPtr(-1), ref action, ref data) == 0;

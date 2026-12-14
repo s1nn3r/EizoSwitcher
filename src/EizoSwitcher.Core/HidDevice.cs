@@ -2,6 +2,8 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+
 namespace EizoSwitcher;
 
 /// <summary>Minimal Win32 HID access (SetupAPI + hid.dll), feature reports only.</summary>
@@ -82,13 +84,14 @@ public sealed class EizoHidDevice : IDisposable
 {
     public string Path { get; }
     public ushort ProductId { get; }
+    public ushort UsagePage { get; }
     public string Product { get; }
     public string Serial { get; }
     public IReadOnlyList<HidValueCap> FeatureValues { get; }
     public int FeatureReportLength { get; }
 
     private readonly SafeFileHandle handle_;
-    private readonly IntPtr preparsed_;
+    private IntPtr preparsed_;
 
     private EizoHidDevice(string path, SafeFileHandle h, ushort pid)
     {
@@ -99,6 +102,7 @@ public sealed class EizoHidDevice : IDisposable
         Serial = ReadString(Native.HidD_GetSerialNumberString);
         if (!Native.HidD_GetPreparsedData(h, out preparsed_)) throw new Win32Exception();
         Native.HidP_GetCaps(preparsed_, out var caps);
+        UsagePage = caps.UsagePage;
         FeatureReportLength = caps.FeatureReportByteLength;
 
         var list = new List<HidValueCap>();
@@ -129,25 +133,36 @@ public sealed class EizoHidDevice : IDisposable
         var result = new List<EizoHidDevice>();
         Native.HidD_GetHidGuid(out var guid);
         IntPtr set = Native.SetupDiGetClassDevs(ref guid, IntPtr.Zero, IntPtr.Zero, 0x12 /* PRESENT|DEVICEINTERFACE */);
+        if (set == IntPtr.Zero || set == new IntPtr(-1)) return result;
         try
         {
             var did = new Native.SP_DEVICE_INTERFACE_DATA { cbSize = Marshal.SizeOf<Native.SP_DEVICE_INTERFACE_DATA>() };
+            int detailCbSize = IntPtr.Size == 8 ? 8 : 6; // SP_DEVICE_INTERFACE_DETAIL_DATA_W header size
             for (int i = 0; Native.SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref guid, i, ref did); i++)
             {
                 Native.SetupDiGetDeviceInterfaceDetail(set, ref did, IntPtr.Zero, 0, out int req, IntPtr.Zero);
+                if (req < detailCbSize) continue;
                 IntPtr detail = Marshal.AllocHGlobal(req);
                 try
                 {
-                    Marshal.WriteInt32(detail, 8); // cbSize for x64
+                    Marshal.WriteInt32(detail, detailCbSize);
                     if (!Native.SetupDiGetDeviceInterfaceDetail(set, ref did, detail, req, out _, IntPtr.Zero)) continue;
-                    string path = Marshal.PtrToStringUni(detail + 4)!;
-                    if (!path.Contains("vid_056d", StringComparison.OrdinalIgnoreCase)) continue;
+                    string? path = Marshal.PtrToStringUni(detail + 4);
+                    if (string.IsNullOrEmpty(path) || !path.Contains("vid_056d", StringComparison.OrdinalIgnoreCase)) continue;
 
                     var h = Native.CreateFile(path, 0xC0000000 /* R|W */, 3 /* share R|W */, IntPtr.Zero, 3 /* OPEN_EXISTING */, 0, IntPtr.Zero);
-                    if (h.IsInvalid) continue;
-                    var attr = new Native.HIDD_ATTRIBUTES { Size = Marshal.SizeOf<Native.HIDD_ATTRIBUTES>() };
-                    Native.HidD_GetAttributes(h, ref attr);
-                    result.Add(new EizoHidDevice(path, h, attr.ProductID));
+                    if (h.IsInvalid) { h.Dispose(); continue; }
+                    try
+                    {
+                        var attr = new Native.HIDD_ATTRIBUTES { Size = Marshal.SizeOf<Native.HIDD_ATTRIBUTES>() };
+                        if (!Native.HidD_GetAttributes(h, ref attr)) { h.Dispose(); continue; }
+                        result.Add(new EizoHidDevice(path, h, attr.ProductID));
+                    }
+                    catch (Exception e) when (e is Win32Exception or IOException)
+                    {
+                        Log.Write($"HID device skipped: {e.Message}");
+                        h.Dispose();
+                    }
                 }
                 finally { Marshal.FreeHGlobal(detail); }
             }
@@ -181,9 +196,18 @@ public sealed class EizoHidDevice : IDisposable
     public bool GetFeature(byte[] report) => Native.HidD_GetFeature(handle_, report, report.Length);
     public bool SetFeature(byte[] report) => Native.HidD_SetFeature(handle_, report, report.Length);
 
+    private void FreePreparsed()
+    {
+        IntPtr p = Interlocked.Exchange(ref preparsed_, IntPtr.Zero);
+        if (p != IntPtr.Zero) Native.HidD_FreePreparsedData(p);
+    }
+
+    ~EizoHidDevice() => FreePreparsed();
+
     public void Dispose()
     {
-        if (preparsed_ != IntPtr.Zero) Native.HidD_FreePreparsedData(preparsed_);
+        FreePreparsed();
         handle_.Dispose();
+        GC.SuppressFinalize(this);
     }
 }

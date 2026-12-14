@@ -11,11 +11,17 @@ namespace EizoSwitcher;
 /// </summary>
 public static class Eizo
 {
+    public const ushort ControlUsagePage = 0xFF30;
     const byte RidSet = 0x02, RidGet = 0x03, RidPin = 0x06, RidIdentity = 0x08;
     const int ShortPayload = 38; // report 0x02/0x03 size without report ID
 
+    /// <summary>True if this HID collection exposes EIZO's control protocol (usage page 0xFF30, short reports).</summary>
+    public static bool IsSupported(EizoHidDevice d) =>
+        d.UsagePage == ControlUsagePage && d.FeatureReportLength >= ShortPayload + 1;
+
     public static ushort Pin(EizoHidDevice d)
     {
+        if (d.FeatureReportLength < 3) throw new IOException("PIN report too short");
         var buf = new byte[d.FeatureReportLength];
         buf[0] = RidPin;
         if (!d.GetFeature(buf)) throw new IOException("PIN not readable");
@@ -24,6 +30,7 @@ public static class Eizo
 
     public static (string Serial, string Model) Identity(EizoHidDevice d)
     {
+        if (d.FeatureReportLength < 25) return ("", "");
         var buf = new byte[d.FeatureReportLength];
         buf[0] = RidIdentity;
         if (!d.GetFeature(buf)) return ("", "");
@@ -45,6 +52,7 @@ public static class Eizo
     /// <summary>Returns the data bytes after the 6-byte header, or null if no matching response.</summary>
     public static byte[]? Get(EizoHidDevice d, ushort a, ushort b)
     {
+        if (d.FeatureReportLength < ShortPayload + 1) return null;
         ushort pin = Pin(d);
         for (int attempt = 0; attempt < 10; attempt++)
         {
@@ -60,7 +68,7 @@ public static class Eizo
     }
 
     public static bool Set(EizoHidDevice d, ushort a, ushort b, ReadOnlySpan<byte> value)
-        => d.SetFeature(Packet(RidSet, d.FeatureReportLength, a, b, Pin(d), value));
+        => d.FeatureReportLength >= 7 + value.Length && d.SetFeature(Packet(RidSet, d.FeatureReportLength, a, b, Pin(d), value));
 
     // Usages reconstructed from libemc_x64.dll (EmCtrlGetMode / EmCtrlSetMode / EmCtrlGetModeName)
     const ushort PageMode = 0xFF00, UsageMode = 0x00F3;              // current color mode index

@@ -30,19 +30,22 @@ public sealed class SwitchEngine : IDisposable
     private readonly object lock_ = new();
     private System.Threading.Timer? timer_;
     private volatile AppSettings settings_;
-    private volatile bool invalidate_, refreshRequested_ = true;
+    private volatile bool invalidate_, refreshRequested_ = true, disposed_;
+    private int suspended_;
     private DateTime nextTopologyCheck_;
     private int pollFailures_;
     private ForegroundApp? app_;
     private ForegroundApp? owner_;   // last program with its own rule or a game – keeps its color modes while running
     private string? ownerGame_;
+    private (string Name, string Process, string Key, DateTime At)? lastGame_;
+    private static readonly TimeSpan RecentGameWindow = TimeSpan.FromMinutes(5);
 
     public SwitchEngine(DisplayService displays, IBlackout blackout, AppSettings settings)
     {
         displays_ = displays;
         blackout_ = blackout;
         settings_ = settings;
-        foreground_.Changed += () => timer_?.Change(40, Timeout.Infinite); // evaluate right away
+        foreground_.Changed += () => Schedule(40); // evaluate right away
     }
 
     public GameDetector Games { get; } = new();
@@ -52,6 +55,8 @@ public sealed class SwitchEngine : IDisposable
     public string? ActiveGame { get; private set; }
     /// <summary>Executable of <see cref="ActiveGame"/> ("Game.exe"), e.g. to exclude it.</summary>
     public string? ActiveGameProcess { get; private set; }
+    /// <summary>Currently or recently detected game (kept briefly after leaving fullscreen so the tray menu can still exclude it).</summary>
+    public (string Name, string Process)? ExcludableGame { get; private set; }
     /// <summary>The program that currently decides (foreground, shell surfaces ignored).</summary>
     public string? ActiveProgram { get; private set; }
 
@@ -67,13 +72,36 @@ public sealed class SwitchEngine : IDisposable
     {
         settings_ = settings;
         invalidate_ = true;
-        timer_?.Change(50, Timeout.Infinite);
+        Schedule(50);
     }
 
     public void RequestRefresh()
     {
         refreshRequested_ = true;
-        timer_?.Change(50, Timeout.Infinite);
+        Schedule(50);
+    }
+
+    /// <summary>Temporarily suspends evaluation and topology checks (e.g. while the turn-off wizard runs).</summary>
+    public IDisposable Suspend()
+    {
+        Interlocked.Increment(ref suspended_);
+        return new ResumeToken(this);
+    }
+
+    private sealed class ResumeToken(SwitchEngine owner) : IDisposable
+    {
+        private SwitchEngine? owner_ = owner;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref owner_, null) is { } o && Interlocked.Decrement(ref o.suspended_) == 0)
+                o.Schedule(50);
+        }
+    }
+
+    private void Schedule(int delayMs)
+    {
+        if (disposed_) return;
+        try { timer_?.Change(delayMs, Timeout.Infinite); } catch (ObjectDisposedException) { }
     }
 
     private void Tick()
@@ -82,6 +110,8 @@ public sealed class SwitchEngine : IDisposable
         {
             try
             {
+                if (Volatile.Read(ref suspended_) > 0) return;
+
                 var now = DateTime.UtcNow;
                 string? reason = refreshRequested_ ? "requested" : now >= nextTopologyCheck_ ? displays_.TopologyChange() : null;
                 if (now >= nextTopologyCheck_) nextTopologyCheck_ = now.AddSeconds(10);
@@ -110,7 +140,7 @@ public sealed class SwitchEngine : IDisposable
             }
             finally
             {
-                timer_?.Change(Math.Clamp(settings_.PollIntervalMs, 250, 60_000), Timeout.Infinite);
+                Schedule(Math.Clamp(settings_.PollIntervalMs, 250, 60_000));
             }
         }
     }
@@ -130,12 +160,35 @@ public sealed class SwitchEngine : IDisposable
 
         // a program with its own rule (or a game) takes over; it keeps its color modes until it exits
         if (rules.Count > 0 || game != null) (owner_, ownerGame_) = (app_, game);
-        else if (owner_ != null && (!s.KeepModesUntilExit || !ForegroundWatcher.IsRunning(owner_.Pid))) (owner_, ownerGame_) = (null, null);
+        else if (owner_ != null)
+        {
+            // clear if keep-until-exit is off, the process exited, or the owner itself is back in front without matching anymore (e.g. left fullscreen)
+            if (!s.KeepModesUntilExit || !ForegroundWatcher.IsRunning(owner_.Pid) || (fg != null && owner_.Pid == fg.Pid))
+            {
+                (owner_, ownerGame_) = (null, null);
+            }
+            else
+            {
+                if (ownerGame_ != null && (!s.Games.Enabled || s.Games.IsExcluded(owner_.Key))) ownerGame_ = null;
+                if (ownerGame_ == null && RulesFor(s, owner_).Count == 0) owner_ = null;
+            }
+        }
         bool background = owner_ != null && owner_.Pid != app_?.Pid;
         var ownerRules = background ? RulesFor(s, owner_!) : [];
 
-        // displays we disconnected are no longer listed by Windows – keep evaluating them
-        var all = displays_.Displays.ToList();
+        if (game != null && app_ != null)
+            lastGame_ = (game, Path.GetFileName(app_.Path) ?? app_.Key, app_.Key, DateTime.UtcNow);
+        else if (lastGame_ is { } lg && (!s.Games.Enabled || s.Games.IsExcluded(lg.Key)))
+            lastGame_ = null;
+
+        // never blank or turn off the display that shows the game itself
+        string? gameDisplay = game != null && app_ != null ? Win32.MonitorDevice(app_.Window) : null;
+
+        // displays we disconnected are no longer listed by Windows – keep evaluating them (and keep their DeviceName if USB-only)
+        var all = displays_.Displays.Select(d =>
+            d.DeviceName.Length == 0 && off_.TryGetValue(d.Id, out var prevOff)
+                ? prevOff.Display with { Eizo = d.Eizo }
+                : d).ToList();
         foreach (var (d, _) in off_.Values) if (all.All(x => x.Id != d.Id)) all.Add(d);
 
         var reasons = new Dictionary<string, string>();
@@ -146,13 +199,17 @@ public sealed class SwitchEngine : IDisposable
             foreach (var r in rules)
                 if (r.Actions.TryGetValue(d.Id, out var a) && a.Length > 0) { action = a; reason = r.Name; break; }
             if (action.Length == 0 && game != null && s.Games.Actions.TryGetValue(d.Id, out var g) && g.Length > 0)
-                (action, reason) = (g, L.T("Spiel: ", "Game: ") + game);
+            {
+                bool onGameDisplay = gameDisplay != null && d.DeviceName.Equals(gameDisplay, StringComparison.OrdinalIgnoreCase);
+                if (!onGameDisplay || DisplayAction.IsMode(g))
+                    (action, reason) = (g, L.T("Spiel: ", "Game: ") + game);
+            }
             if (action.Length == 0 && background)
                 (action, reason) = BackgroundMode(d, ownerRules, s);
             if (action.Length == 0 && s.Defaults.TryGetValue(d.Id, out var def) && def.Length > 0)
                 (action, reason) = (def, L.T("Standard", "Default"));
 
-            if (s.Paused) action = "";   // paused: no switching, black/off displays come back
+            if (s.Paused) { action = ""; reason = ""; }   // paused: no switching, black/off displays come back
             reasons[d.Id] = reason;
 
             if (applied_.TryGetValue(d.Id, out var prev) && prev == action) continue;
@@ -170,10 +227,17 @@ public sealed class SwitchEngine : IDisposable
             pending_.Clear();
         }
 
-        bool changed = game != ActiveGame || app_?.Name != ActiveProgram || reasons.Count != Reasons.Count
+        (string Name, string Process)? excludable =
+            game != null && app_ != null ? (game, Path.GetFileName(app_.Path) ?? app_.Key)
+            : ownerGame_ != null && owner_ != null ? (ownerGame_, Path.GetFileName(owner_.Path) ?? owner_.Key)
+            : lastGame_ is { } recent && DateTime.UtcNow - recent.At < RecentGameWindow ? (recent.Name, recent.Process)
+            : null;
+
+        bool changed = game != ActiveGame || app_?.Name != ActiveProgram || excludable != ExcludableGame || reasons.Count != Reasons.Count
                        || reasons.Any(kv => Reasons.GetValueOrDefault(kv.Key) != kv.Value);
         ActiveGame = game;
-        ActiveGameProcess = game == null ? null : Path.GetFileName(app_?.Path) ?? app_?.Key;
+        ActiveGameProcess = excludable?.Process;
+        ExcludableGame = excludable;
         ActiveProgram = app_?.Name;
         Reasons = reasons;
         if (changed) StateChanged?.Invoke();
@@ -212,7 +276,11 @@ public sealed class SwitchEngine : IDisposable
         if (action != DisplayAction.Black && blackShown_.Remove(d.Id)) { blackout_.Hide(d.Id); wasSpecial = true; }
         if (action != DisplayAction.Off && off_.Remove(d.Id, out var off))
         {
-            if (off.Method != OffMethod.Disconnect) Ddc.SetPower(off.Display.DeviceName, 1);
+            if (off.Method != OffMethod.Disconnect)
+            {
+                if (!Ddc.SetPower(off.Display.DeviceName, 1))
+                    Log.Write($"{d.Name}: DDC/CI power-on failed");
+            }
             else offChanged = true;
             wasSpecial = true;
         }
@@ -225,8 +293,7 @@ public sealed class SwitchEngine : IDisposable
 
             case DisplayAction.Black:
                 blackout_.Show(d);
-                blackShown_.Add(d.Id);
-                Notify(d, action, reason);
+                if (blackShown_.Add(d.Id)) Notify(d, action, reason);
                 return true;
 
             case DisplayAction.Off:
@@ -236,7 +303,8 @@ public sealed class SwitchEngine : IDisposable
                 {
                     // the primary display cannot be disconnected – blank it instead
                     blackout_.Show(d);
-                    blackShown_.Add(d.Id);
+                    if (blackShown_.Add(d.Id)) Notify(d, action, reason);
+                    return true;
                 }
                 else if (method == OffMethod.Disconnect)
                 {
@@ -245,7 +313,8 @@ public sealed class SwitchEngine : IDisposable
                 }
                 else
                 {
-                    Ddc.SetPower(d.DeviceName, method == OffMethod.DdcOff ? 5u : 4u);
+                    if (!Ddc.SetPower(d.DeviceName, method == OffMethod.DdcOff ? 5u : 4u))
+                        Log.Write($"{d.Name}: DDC/CI power-off ({method}) failed");
                     off_[d.Id] = (d, method);
                 }
                 Notify(d, action, reason);
@@ -296,7 +365,7 @@ public sealed class SwitchEngine : IDisposable
         pending_.Add(msg);
     }
 
-    /// <summary>Restores black/off displays (on exit).</summary>
+    /// <summary>Restores black/off displays and switches EIZO monitors back to their default modes (on exit).</summary>
     public void RestoreAll()
     {
         lock (lock_)
@@ -307,13 +376,31 @@ public sealed class SwitchEngine : IDisposable
             off_.Clear();
             DisplayConfig.Restore();
             applied_.Clear();
+
+            var s = settings_;
+            foreach (var d in displays_.Displays)
+            {
+                if (d.Eizo == null || !s.Defaults.TryGetValue(d.Id, out var def) || def.Length == 0) continue;
+                int index = d.Eizo.IndexOf(def);
+                if (index < 0) continue;
+                if (d.Eizo.CurrentMode != index)
+                {
+                    Log.Write($"{d.Name}: {def} (exit)");
+                    displays_.SetMode(d, index);
+                }
+                else
+                {
+                    displays_.ApplyProfile(d, index);
+                }
+            }
         }
     }
 
     public void Dispose()
     {
-        timer_?.Dispose();
+        disposed_ = true;
         foreground_.Dispose();
+        timer_?.Dispose();
         cursor_.Dispose();
         RestoreAll();
     }

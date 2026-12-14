@@ -26,14 +26,14 @@ public sealed class MonitorService : IDisposable
     private readonly object lock_ = new();
     private readonly List<(EizoHidDevice Device, string Serial)> devices_ = [];
     private Dictionary<string, MonitorState> states_ = [];
+    private volatile IReadOnlyList<MonitorState> snapshot_ = [];
 
     /// <summary>Raised (on the calling thread) after monitors or their current modes changed.</summary>
     public event Action? Changed;
 
-    public IReadOnlyList<MonitorState> Monitors
-    {
-        get { lock (lock_) return [.. states_.Values.OrderBy(m => m.Model).ThenBy(m => m.Serial)]; }
-    }
+    public IReadOnlyList<MonitorState> Monitors => snapshot_;
+
+    private void PublishSnapshot() => snapshot_ = [.. states_.Values.OrderBy(m => m.Model).ThenBy(m => m.Serial)];
 
     /// <summary>Re-enumerates the USB devices and reads model, serial, mode names and current mode.</summary>
     public void Refresh()
@@ -44,6 +44,7 @@ public sealed class MonitorService : IDisposable
             var states = new Dictionary<string, MonitorState>();
             foreach (var d in EizoHidDevice.Enumerate())
             {
+                if (!Eizo.IsSupported(d)) { d.Dispose(); continue; }
                 try
                 {
                     var (serial, model) = Eizo.Identity(d);
@@ -62,6 +63,7 @@ public sealed class MonitorService : IDisposable
                 }
             }
             states_ = states;
+            PublishSnapshot();
         }
         Changed?.Invoke();
     }
@@ -98,6 +100,7 @@ public sealed class MonitorService : IDisposable
                 }
                 states_[serial] = state;
             }
+            if (changed) PublishSnapshot();
         }
         if (changed) Changed?.Invoke();
         return ok;
@@ -106,6 +109,7 @@ public sealed class MonitorService : IDisposable
     /// <summary>Switches the color mode and waits until the monitor reports it.</summary>
     public bool SetMode(string serial, int index)
     {
+        bool confirmed;
         lock (lock_)
         {
             var device = devices_.FirstOrDefault(x => x.Serial == serial).Device;
@@ -122,10 +126,14 @@ public sealed class MonitorService : IDisposable
                 Thread.Sleep(150);
                 cur = TryGetMode(device);
             }
-            states_[serial] = states_[serial] with { CurrentMode = cur ?? index };
+            confirmed = cur == index;
+            if (cur != null) states_[serial] = states_[serial] with { CurrentMode = cur.Value };
+            PublishSnapshot();
+            if (!confirmed)
+                Log.Write($"{states_[serial].Model}: mode #{index} was not confirmed (monitor reports #{cur?.ToString() ?? "?"})");
         }
         Changed?.Invoke();
-        return true;
+        return confirmed;
     }
 
     private static int? TryGetMode(EizoHidDevice d)

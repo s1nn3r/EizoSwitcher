@@ -4,4 +4,7 @@
     <Project Path="src/EizoSwitcher.Core/EizoSwitcher.Core.csproj" />
     <Project Path="src/EizoSwitcher/EizoSwitcher.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/EizoSwitcher.Tests/EizoSwitcher.Tests.csproj" />
+  </Folder>
 </Solution>

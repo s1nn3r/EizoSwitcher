@@ -7,7 +7,7 @@ namespace EizoSwitcher.UI;
 /// <summary>What the tray menu shows (snapshot).</summary>
 internal sealed record TrayMenuState(
     IReadOnlyList<DisplayInfo> Displays, Func<DisplayInfo, string> StateOf, IReadOnlyDictionary<string, string> Reasons,
-    string? ActiveGame, string? ActiveProgram, bool Paused, UpdateInfo? PendingUpdate, string? ActiveGameProcess = null);
+    string? ActiveGame, string? ActiveProgram, bool Paused, UpdateInfo? PendingUpdate, (string Name, string Process)? ExcludableGame = null);
 
 /// <summary>What the tray menu can do.</summary>
 internal sealed record TrayMenuActions(
@@ -63,14 +63,12 @@ internal static class TrayMenu
         if (s.Displays.Count == 0)
             menu.Items.Add(Item(L.T("Bildschirme werden gesucht …", "Looking for displays …"), enabled: false, icon: Icons.Display));
         if (s.ActiveGame != null)
-        {
             menu.Items.Add(Item(L.T("Spiel erkannt: ", "Game detected: ") + s.ActiveGame, enabled: false, icon: Icons.Game));
-            // one click for false alarms (a fullscreen app that is no game)
-            if (s.ActiveGameProcess is { } process && a.ExcludeGame != null)
-                menu.Items.Add(Item(L.T("„{0}“ nie als Spiel behandeln", "Never treat \"{0}\" as a game", s.ActiveGame), () => a.ExcludeGame(process), Icons.Blocked));
-        }
         else if (s.ActiveProgram != null)
             menu.Items.Add(Item(L.T("Im Vordergrund: ", "In the foreground: ") + s.ActiveProgram, enabled: false, icon: Icons.Apps));
+        // one click for false alarms (also stays available briefly after leaving fullscreen)
+        if (s.ExcludableGame is { } ex && a.ExcludeGame != null)
+            menu.Items.Add(Item(L.T("„{0}“ nie als Spiel behandeln", "Never treat \"{0}\" as a game", ex.Name), () => a.ExcludeGame(ex.Process), Icons.Blocked));
 
         menu.Items.Add(new Separator());
         // no checkable items in the main menu: their check column would indent all texts (Fluent template)

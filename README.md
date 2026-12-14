@@ -92,7 +92,7 @@ Many games don't keep the mouse on their own display, even in fullscreen, so it 
 
 Some programs fill the whole screen without being games, for example a browser or a video player in fullscreen. EizoSwitcher ignores the programs listed under *Never treat as a game* at the bottom of this page. Browsers, video players, code editors, chat apps, Remote Desktop and virtual machines are already on the list. You add a program with *Running program …* or *Choose executable …* and remove it with *Remove* or the Del key. *Reset list* brings back the default entries.
 
-If a program is still mistaken for a game, right-click the tray icon while it's detected and choose *Never treat "…" as a game*.
+If a program is still mistaken for a game, right-click the tray icon while it's detected (or shortly after leaving fullscreen) and choose *Never treat "…" as a game*.
 
 ### Defaults
 
@@ -131,7 +131,7 @@ As with programs, black and off only last while the game is in the foreground. I
 
 ![Tray menu](docs/screenshots/en/6-tray-menu.png)
 
-Right-clicking the icon shows each display with its current mode and the reason for it. From there you can switch a display by hand or blank it, pause the automatic switching, open the settings, check for updates or exit. While switching is paused, blanked or turned-off displays come back and nothing is switched.
+Right-clicking the icon shows each display with its current mode and the reason for it. From there you can switch a display by hand or blank it, pause the automatic switching, open the settings, check for updates or exit. While switching is paused, blanked or turned-off displays come back and nothing is switched. Exiting EizoSwitcher restores blanked/turned-off displays and switches EIZO monitors back to their defaults.
 
 A left click opens the settings. Starting `EizoSwitcher.exe` a second time also opens the settings of the running instance.
 
@@ -185,6 +185,7 @@ dotnet build
 | `src/EizoSwitcher.Core` | USB HID protocol, monitor access, translations |
 | `src/EizoSwitcher` | tray app (WPF with the built-in Fluent theme, no UI library) |
 | `src/EizoSwitcher.Cli` | `eizoswitch` command line tool |
+| `tests/EizoSwitcher.Tests` | unit tests (`dotnet test`) |
 | `installer/` | Inno Setup script for `EizoSwitcher-Setup.exe` |
 | `tools/` | release script, icon renderer, translation helper |
 

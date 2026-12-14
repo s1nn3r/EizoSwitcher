@@ -16,9 +16,12 @@ namespace EizoSwitcher.Services;
 [SupportedOSPlatform("windows")]
 public sealed partial class GameDetector
 {
+    private readonly object lock_ = new();
     private DateTime nextScan_ = DateTime.MinValue;
-    private List<string> libraries_ = [];
+    private IReadOnlyList<string> libraries_ = [];
     private HashSet<string> windowsGames_ = new(StringComparer.OrdinalIgnoreCase);
+    private GameSettings? excludedFor_;
+    private HashSet<string> excludedKeys_ = new(StringComparer.OrdinalIgnoreCase);
 
     public IReadOnlyList<string> Libraries { get { Rescan(); return libraries_; } }
 
@@ -26,27 +29,46 @@ public sealed partial class GameDetector
     public string? Detect(ForegroundApp fg, GameSettings s)
     {
         Rescan();
-        if (s.ExcludedProcesses.Any(x => ProcessNames.Normalize(x) == fg.Key)) return null;
+        if (IsExcluded(fg.Key, s)) return null;
         if (s.DetectExclusiveFullscreen && Win32.IsExclusiveFullscreen()) return fg.Name;
         if (s.DetectBorderlessFullscreen && Win32.IsFullscreenWindow(fg.Window)) return fg.Name;
         if (fg.Path == null) return null;
         if (s.UseWindowsGameList && windowsGames_.Contains(fg.Path)) return fg.Name;
-        var roots = (s.UseLauncherLibraries ? libraries_ : []).Concat(s.ExtraFolders).Select(r => r.TrimEnd('\\') + "\\");
+        var roots = (s.UseLauncherLibraries ? libraries_ : [])
+            .Concat(s.ExtraFolders)
+            .Where(r => !string.IsNullOrWhiteSpace(r))
+            .Select(r => r.Trim().Replace('/', '\\').TrimEnd('\\') + "\\");
         return roots.Any(r => fg.Path.StartsWith(r, StringComparison.OrdinalIgnoreCase)) ? fg.Name : null;
+    }
+
+    private bool IsExcluded(string key, GameSettings s)
+    {
+        lock (lock_)
+        {
+            if (!ReferenceEquals(excludedFor_, s))
+            {
+                excludedKeys_ = new HashSet<string>(s.ExcludedProcesses.Select(ProcessNames.Normalize), StringComparer.OrdinalIgnoreCase);
+                excludedFor_ = s;
+            }
+            return excludedKeys_.Contains(key);
+        }
     }
 
     private void Rescan()
     {
-        if (DateTime.UtcNow < nextScan_) return;
-        nextScan_ = DateTime.UtcNow.AddMinutes(5);
-        try
+        lock (lock_)
         {
-            libraries_ = [.. FindLibraries().Where(Directory.Exists).Distinct(StringComparer.OrdinalIgnoreCase)];
-            windowsGames_ = ReadWindowsGameList();
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
-        {
-            Log.Write($"Game library scan failed: {e.Message}");
+            if (DateTime.UtcNow < nextScan_) return;
+            nextScan_ = DateTime.UtcNow.AddMinutes(5);
+            try
+            {
+                libraries_ = [.. FindLibraries().Where(Directory.Exists).Distinct(StringComparer.OrdinalIgnoreCase)];
+                windowsGames_ = ReadWindowsGameList();
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                Log.Write($"Game library scan failed: {e.Message}");
+            }
         }
     }
 

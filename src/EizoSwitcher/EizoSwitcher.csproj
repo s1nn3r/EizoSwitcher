@@ -11,14 +11,19 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationIcon>Assets\EizoSwitcher.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.0.3</Version>
+    <Version>1.0.4</Version>
     <Product>EizoSwitcher</Product>
     <Authors>Marc Breuer</Authors>
     <Copyright>© 2026 Marc Breuer</Copyright>
     <Description>Switches EIZO color modes and blanks displays depending on the program in the foreground.</Description>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
-    <NoWarn>$(NoWarn);WPF0001</NoWarn>
+    <!-- WPF0001: Fluent ThemeMode is experimental; WFO0003: DPI awareness is configured in app.manifest for WPF (WinForms is only used for NotifyIcon) -->
+    <NoWarn>$(NoWarn);WPF0001;WFO0003</NoWarn>
   </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="EizoSwitcher.Tests" />
+  </ItemGroup>
 
   <ItemGroup>
     <!-- WPF and WinForms share type names (Application, Button, …): keep WinForms out of the global usings -->

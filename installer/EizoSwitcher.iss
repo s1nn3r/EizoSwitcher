@@ -88,10 +88,16 @@ Filename: "{app}\EizoSwitcher.exe"; Description: "{cm:LaunchProgram,EizoSwitcher
 Filename: "{app}\EizoSwitcher.exe"; Parameters: "--updated"; Flags: nowait; Check: WizardSilent
 
 [UninstallRun]
-; stop only the copy installed here (not e.g. a portable one somewhere else)
-Filename: "powershell.exe"; Parameters: "-NoProfile -NonInteractive -Command ""Get-Process EizoSwitcher -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -like '{app}\*' } | Stop-Process -Force"""; Flags: runhidden; RunOnceId: "StopEizoSwitcher"
+; stop only the copy installed here (try graceful IPC exit first so displays/defaults restore, then force-stop)
+Filename: "powershell.exe"; Parameters: "-NoProfile -NonInteractive -Command ""& {{ param($dir) $p = @(Get-Process EizoSwitcher -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -and $_.Path.StartsWith($dir + '\', [StringComparison]::OrdinalIgnoreCase) }); if ($p) {{ try {{ [System.Threading.EventWaitHandle]::OpenExisting('Local\EizoSwitcher.Exit').Set() | Out-Null }} catch {{}}; $p | Wait-Process -Timeout 4 -ErrorAction SilentlyContinue; $p | Where-Object {{ -not $_.HasExited }} | Stop-Process -Force -ErrorAction SilentlyContinue }} }} '{code:GetEscapedAppDir}'"""; Flags: runhidden; RunOnceId: "StopEizoSwitcher"
 
 [Code]
+function GetEscapedAppDir(Param: string): string;
+begin
+  Result := ExpandConstant('{app}');
+  StringChangeEx(Result, '''', '''''', True);
+end;
+
 function IsDesktopRuntimeInstalled: Boolean;
 var
   FindRec: TFindRec;

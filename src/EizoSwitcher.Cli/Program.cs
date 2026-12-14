@@ -111,15 +111,25 @@ switch (cmd)
         // Diagnostics: raw <monitor> <page hex> <usage hex>  -> tunneled read
         var m = SelectOne(positional.ElementAtOrDefault(1));
         if (m == null || positional.Length < 4) return 2;
-        ushort page = Convert.ToUInt16(positional[2], 16), usage = Convert.ToUInt16(positional[3], 16);
+        ushort page, usage;
+        try
+        {
+            page = Convert.ToUInt16(positional[2], 16);
+            usage = Convert.ToUInt16(positional[3], 16);
+        }
+        catch (Exception e) when (e is FormatException or OverflowException)
+        {
+            Out.Error(L.T("Ungültiger Hex-Wert für Page/Usage.", "Invalid hex value for page/usage."));
+            return 2;
+        }
         foreach (var d in EizoHidDevice.Enumerate())
         {
-            if (Eizo.Identity(d).Serial == m.Serial)
+            using (d)
             {
+                if (!Eizo.IsSupported(d) || Eizo.Identity(d).Serial != m.Serial) continue;
                 var r = Eizo.Get(d, page, usage);
                 Console.WriteLine(r == null ? "<no response>" : $"{BitConverter.ToInt32(r, 0),8}   {Convert.ToHexString(r, 0, 16)}");
             }
-            d.Dispose();
         }
         return 0;
     }
@@ -130,20 +140,22 @@ switch (cmd)
         var devices = EizoHidDevice.Enumerate();
         foreach (var d in devices)
         {
-            var (serial, model) = Eizo.Identity(d);
-            Out.Line();
-            Out.Heading(model, $"{serial}  ·  PID 0x{d.ProductId:X4}");
-            foreach (var c in d.FeatureValues)
+            using (d)
             {
-                string val = !d.TryGetValue(c, out uint v, out byte[] raw) ? "<read failed>"
-                    : c.ReportCount > 1 ? Convert.ToHexString(raw, 0, Math.Min(raw.Length, 1 + c.ReportCount)).TrimEnd('0')
-                    : v.ToString();
-                Out.Write($"    0x{c.ReportId:X2}  ", ConsoleColor.DarkGray);
-                Out.Write($"{c.UsagePage:X4}:{c.Usage:X4}  {c.BitSize,2}x{c.ReportCount,-4} ");
-                Out.Write(val.Length > 64 ? val[..64] + "…" : val, ConsoleColor.Cyan);
+                var (serial, model) = Eizo.Identity(d);
                 Out.Line();
+                Out.Heading(model, $"{serial}  ·  PID 0x{d.ProductId:X4}");
+                foreach (var c in d.FeatureValues)
+                {
+                    string val = !d.TryGetValue(c, out uint v, out byte[] raw) ? "<read failed>"
+                        : c.ReportCount > 1 ? Convert.ToHexString(raw, 0, Math.Min(raw.Length, 1 + c.ReportCount)).TrimEnd('0')
+                        : v.ToString();
+                    Out.Write($"    0x{c.ReportId:X2}  ", ConsoleColor.DarkGray);
+                    Out.Write($"{c.UsagePage:X4}:{c.Usage:X4}  {c.BitSize,2}x{c.ReportCount,-4} ");
+                    Out.Write(val.Length > 64 ? val[..64] + "…" : val, ConsoleColor.Cyan);
+                    Out.Line();
+                }
             }
-            d.Dispose();
         }
         Out.Line();
         return 0;

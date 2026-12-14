@@ -18,6 +18,13 @@ public sealed record DisplayInfo(
 
     /// <summary>Can be turned off (disconnected from the desktop): every active display except the primary one.</summary>
     public bool CanTurnOff => DeviceName.Length > 0 && !Primary;
+
+    /// <summary>Not a real monitor: the display of a Remote Desktop or disconnected session ("WinDisc") or one without EDID.</summary>
+    public bool IsVirtual => IsVirtualDisplay(Id, Name);
+
+    public static bool IsVirtualDisplay(string id, string name) =>
+        name.Equals("WinDisc", StringComparison.OrdinalIgnoreCase)
+        || id.StartsWith(@"\\.\", StringComparison.Ordinal) || id.StartsWith(@"DISPLAY\", StringComparison.OrdinalIgnoreCase); // no EDID: GDI or device instance name
 }
 
 /// <summary>Enumerates displays and links them to EIZO USB devices (EDID serial = USB serial).</summary>
@@ -55,8 +62,9 @@ public sealed class DisplayService : IDisposable
     public string? TopologyChange()
     {
         var now = EnumerateDisplays().Select(d => $"{d.Name}@{d.DeviceName}").Order().ToList();
+        var disconnected = DisplayConfig.Disconnected;
         List<string> before;
-        lock (lock_) before = [.. displays_.Where(d => d.DeviceName != "").Select(d => $"{d.Name}@{d.DeviceName}").Order()];
+        lock (lock_) before = [.. displays_.Where(d => d.DeviceName != "" && !disconnected.Contains(d.DeviceName)).Select(d => $"{d.Name}@{d.DeviceName}").Order()];
         return now.SequenceEqual(before) ? null : $"{string.Join(", ", before)} -> {string.Join(", ", now)}";
     }
 
@@ -64,10 +72,15 @@ public sealed class DisplayService : IDisposable
     public bool PollEizo()
     {
         bool ok = Eizo.PollCurrentModes();
+        SyncEizoStates();
+        return ok;
+    }
+
+    private void SyncEizoStates()
+    {
         var eizo = Eizo.Monitors.ToDictionary(m => m.Serial);
         lock (lock_)
             displays_ = [.. displays_.Select(d => d.IsEizo && eizo.TryGetValue(d.Serial, out var m) ? d with { Eizo = m } : d)];
-        return ok;
     }
 
     /// <summary>Which Windows color profile belongs to a display's mode (null = leave unchanged). Set by the app.</summary>
@@ -76,7 +89,7 @@ public sealed class DisplayService : IDisposable
     public bool SetMode(DisplayInfo d, int index)
     {
         if (d.Eizo == null || !Eizo.SetMode(d.Eizo.Serial, index)) return false;
-        PollEizo();
+        SyncEizoStates();
         ApplyProfile(d, index);
         Changed?.Invoke();
         return true;

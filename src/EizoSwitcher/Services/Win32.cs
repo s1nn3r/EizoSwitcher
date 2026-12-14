@@ -2,6 +2,8 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
 
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+
 namespace EizoSwitcher.Services;
 
 [SupportedOSPlatform("windows")]
@@ -11,6 +13,17 @@ internal static partial class Win32
     [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool QueryFullProcessImageName(IntPtr h, int flags, StringBuilder buf, ref int size);
     [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll")] private static extern bool GetExitCodeProcess(IntPtr h, out uint code);
+
+    /// <summary>The process still runs. Needs only limited query rights, so it also works for elevated programs
+    /// (Process.HasExited throws "access denied" for those).</summary>
+    public static bool IsProcessRunning(int pid)
+    {
+        IntPtr h = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
+        if (h == IntPtr.Zero) return Marshal.GetLastWin32Error() == 5; // access denied (protected process): it exists
+        try { return GetExitCodeProcess(h, out uint code) && code == 259 /* STILL_ACTIVE */; }
+        finally { CloseHandle(h); }
+    }
 
     public static string? ImagePath(int pid)
     {
@@ -55,6 +68,11 @@ internal static partial class Win32
         return r.Left <= mi.rcMonitor.Left && r.Top <= mi.rcMonitor.Top && r.Right >= mi.rcMonitor.Right && r.Bottom >= mi.rcMonitor.Bottom;
     }
 
+    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
+
+    /// <summary>The session runs over Remote Desktop: Windows shows virtual displays instead of the real monitors.</summary>
+    public static bool IsRemoteSession() => GetSystemMetrics(0x1000 /* SM_REMOTESESSION */) != 0;
+
     // --- cursor -------------------------------------------------------------
     [DllImport("user32.dll")] public static extern bool ClipCursor(ref RECT r);
     [DllImport("user32.dll", EntryPoint = "ClipCursor")] private static extern bool ClipCursor(IntPtr none);
@@ -67,6 +85,16 @@ internal static partial class Win32
     {
         var mi = new MONITORINFOEX { cbSize = Marshal.SizeOf<MONITORINFOEX>() };
         return GetMonitorInfo(MonitorFromWindow(hwnd, 2), ref mi) ? mi.rcMonitor : null;
+    }
+
+    /// <summary>GDI device name (\\.\DISPLAYn) of the monitor a window is on, or null.</summary>
+    public static string? MonitorDevice(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return null;
+        IntPtr hmon = MonitorFromWindow(hwnd, 0 /* MONITOR_DEFAULTTONULL */);
+        if (hmon == IntPtr.Zero) return null;
+        var mi = new MONITORINFOEX { cbSize = Marshal.SizeOf<MONITORINFOEX>() };
+        return GetMonitorInfo(hmon, ref mi) ? mi.szDevice : null;
     }
 
     // --- monitors ----------------------------------------------------------

@@ -13,7 +13,7 @@ internal sealed class CursorLock : IDisposable
     private readonly System.Threading.Timer timer_;
     private readonly object lock_ = new();
     private Win32.RECT? target_;
-    private bool clipped_;
+    private bool clipped_, disposed_;
 
     public CursorLock() => timer_ = new(_ => Tick(), null, Timeout.Infinite, Timeout.Infinite);
 
@@ -23,6 +23,7 @@ internal sealed class CursorLock : IDisposable
         var target = window == IntPtr.Zero ? null : Win32.MonitorBounds(window);
         lock (lock_)
         {
+            if (disposed_) return;
             bool running = target_ != null;
             target_ = target;
             if (target == null)
@@ -38,7 +39,7 @@ internal sealed class CursorLock : IDisposable
     {
         lock (lock_)
         {
-            if (target_ is not { } t) return;
+            if (disposed_ || target_ is not { } t) return;
             // a game that clips the cursor itself (to its window, for mouse look) keeps its own, smaller area
             if (Win32.GetClipCursor(out var c) && c.Left >= t.Left && c.Top >= t.Top && c.Right <= t.Right && c.Bottom <= t.Bottom) return;
             if (Win32.ClipCursor(ref t)) clipped_ = true;
@@ -54,7 +55,13 @@ internal sealed class CursorLock : IDisposable
 
     public void Dispose()
     {
-        timer_.Dispose();
-        lock (lock_) { target_ = null; Release(); }
+        lock (lock_)
+        {
+            if (disposed_) return;
+            disposed_ = true;
+            target_ = null;
+            Release();
+            timer_.Dispose();
+        }
     }
 }

@@ -162,7 +162,13 @@ internal sealed class SettingsWindow : Window
         var cols = displays_.Displays.Select(d => new Col(d.Id, d.Name, true, d.IsEizo, d.CanTurnOff, d.Eizo?.Modes ?? [], d.Eizo?.Enabled ?? [], d.Eizo?.CurrentModeName)).ToList();
         foreach (var k in work_.Displays.Where(k => cols.All(c => c.Id != k.Id)))
             cols.Add(new Col(k.Id, k.Name, false, k.IsEizo, k.CanTurnOff, k.Modes, k.ModesEnabled, null));
-        return [.. cols.Select(c => cols.Count(x => x.Name == c.Name) > 1 ? c with { Name = $"{c.Name} ({Ui.Serial(c.Id)[^4..]})" } : c)];
+        return [.. cols.Select(c =>
+        {
+            if (cols.Count(x => x.Name == c.Name) <= 1) return c;
+            string serial = Ui.Serial(c.Id);
+            string suffix = serial.Length > 4 ? serial[^4..] : serial;
+            return suffix.Length > 0 ? c with { Name = $"{c.Name} ({suffix})" } : c;
+        })];
     }
 
     private static List<Opt> Options(Col c, bool special)
@@ -304,7 +310,7 @@ internal sealed class SettingsWindow : Window
             string t = Ui.Token(row.Actions[c.Id]);
             if (t.Length == 0) continue;
             if (!c.Connected) reasons.Add(L.T("{0} ist nicht verbunden", "{0} is not connected", c.Name));
-            else if (DisplayAction.IsMode(t) && !c.Modes.Contains(t, StringComparer.OrdinalIgnoreCase))
+            else if (DisplayAction.IsMode(t) && !c.Modes.Any(m => Eizo.SameModeName(m, t)))
                 reasons.Add(L.T("Den Farbmodus „{0}“ gibt es auf {1} nicht (mehr)", "Color mode \"{0}\" does not exist on {1} (anymore)", t, c.Name));
         }
         bool enabled = row.Enabled.IsChecked == true;
@@ -625,8 +631,9 @@ internal sealed class SettingsWindow : Window
             }
 
             var sub = d.Eizo != null ? $"{L.T("EIZO · USB", "EIZO · USB")} · {d.Eizo.CurrentModeName}" : d.Manufacturer;
+            string dev = d.DeviceName.TrimStart('\\', '.');
             var header = new StackPanel();
-            header.Children.Add(Ui.Strong($"{d.Name}   ·   {d.DeviceName.TrimStart('\\', '.')}"));
+            header.Children.Add(Ui.Strong(dev.Length > 0 ? $"{d.Name}   ·   {dev}" : d.Name));
             header.Children.Add(Ui.Caption(sub, false));
             items.Add(Ui.Expander(Icons.Display, header, content, expanded: true));
         }
@@ -634,14 +641,14 @@ internal sealed class SettingsWindow : Window
         foreach (var k in work_.Displays.Where(k => displays_.Displays.All(d => d.Id != k.Id)))
         {
             items.Add(Ui.Setting(Icons.Display, k.Name, L.T("Nicht verbunden · zuletzt gesehen {0:g}", "Not connected · last seen {0:g}", k.LastSeen),
-                Ui.Button(L.T("Vergessen", "Forget"), () => { Collect(); work_.Displays.RemoveAll(x => x.Id == k.Id); Changed(); Rebuild(); }, Icons.Delete)));
+                Ui.Button(L.T("Vergessen", "Forget"), () => { Collect(); work_.Displays.RemoveAll(x => x.Id == k.Id); tray_?.ForgetDisplay(k.Id); Changed(); Rebuild(); }, Icons.Delete)));
         }
         return Ui.Page([.. items]);
     }
 
     private List<(string Mode, ComboBox Box)> ProfileLines(DisplayInfo d)
     {
-        var installed = ColorProfiles.Installed();
+        var installed = ColorProfiles.Installed(refresh: true);
         var map = work_.ColorProfiles.GetValueOrDefault(d.Id);
         var lines = new List<(string, ComboBox)>();
         for (int i = 0; i < d.Eizo!.Modes.Count; i++)
@@ -665,6 +672,7 @@ internal sealed class SettingsWindow : Window
 
     private void RunOffWizard(DisplayInfo d)
     {
+        using var _ = tray_?.SuspendEngine();
         var wizard = new OffWizardWindow(d) { Owner = this };
         if (wizard.ShowDialog() == true && wizard.Method != null)
         {

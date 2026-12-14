@@ -29,19 +29,29 @@ public static class ColorProfiles
     [DllImport("mscms.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool WcsSetUsePerUserProfiles(string device, uint deviceClass, bool usePerUser);
 
+    private static readonly object cacheLock_ = new();
+    private static List<string> cachedProfiles_ = [];
+    private static DateTime cacheExpires_ = DateTime.MinValue;
+
     public static string Folder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"spool\drivers\color");
 
-    /// <summary>Installed display profiles (file names).</summary>
-    public static List<string> Installed()
+    /// <summary>Installed display profiles (file names), briefly cached to avoid scanning disk on every tick.</summary>
+    public static List<string> Installed(bool refresh = false)
     {
-        try
+        lock (cacheLock_)
         {
-            return [.. Directory.EnumerateFiles(Folder)
-                .Where(f => f.EndsWith(".icc", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".icm", StringComparison.OrdinalIgnoreCase))
-                .Select(f => Path.GetFileName(f)!)
-                .Order(StringComparer.OrdinalIgnoreCase)];
+            if (!refresh && DateTime.UtcNow < cacheExpires_) return [.. cachedProfiles_];
+            try
+            {
+                cachedProfiles_ = [.. Directory.EnumerateFiles(Folder)
+                    .Where(f => f.EndsWith(".icc", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".icm", StringComparison.OrdinalIgnoreCase))
+                    .Select(f => Path.GetFileName(f)!)
+                    .Order(StringComparer.OrdinalIgnoreCase)];
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { cachedProfiles_ = []; }
+            cacheExpires_ = DateTime.UtcNow.AddSeconds(30);
+            return [.. cachedProfiles_];
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
     }
 
     /// <summary>The profile ColorNavigator created for this monitor and mode, if any.</summary>
@@ -76,11 +86,11 @@ public static class ColorProfiles
         changed = false;
         if (monitorDeviceId.Length == 0) return false;
         if (string.Equals(GetDefault(monitorDeviceId), profile, StringComparison.OrdinalIgnoreCase)) return true;
-        changed = true;
         bool ok = WcsAssociateColorProfileWithDevice(ScopeCurrentUser, profile, monitorDeviceId)
                && WcsSetUsePerUserProfiles(monitorDeviceId, ClassMonitor, true)
                && WcsSetDefaultColorProfile(ScopeCurrentUser, monitorDeviceId, CptIcc, CpstNone, 0, profile);
-        if (!ok) Log.Write($"Setting color profile \"{profile}\" failed (error {Marshal.GetLastWin32Error()})");
+        if (ok) changed = true;
+        else Log.Write($"Setting color profile \"{profile}\" failed (error {Marshal.GetLastWin32Error()})");
         return ok;
     }
 }

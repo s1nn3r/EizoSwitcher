@@ -22,6 +22,7 @@ public sealed class ForegroundWatcher : IDisposable
     [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr module, WinEventProc proc, uint pid, uint tid, uint flags);
     [DllImport("user32.dll")] private static extern bool UnhookWinEvent(IntPtr hook);
     [DllImport("user32.dll")] private static extern int GetMessage(out MSG msg, IntPtr hwnd, uint min, uint max);
+    [DllImport("user32.dll")] private static extern bool PeekMessage(out MSG msg, IntPtr hwnd, uint min, uint max, uint remove);
     [DllImport("user32.dll")] private static extern bool TranslateMessage(ref MSG msg);
     [DllImport("user32.dll")] private static extern IntPtr DispatchMessage(ref MSG msg);
     [DllImport("user32.dll")] private static extern bool PostThreadMessage(uint tid, uint msg, IntPtr w, IntPtr l);
@@ -43,8 +44,10 @@ public sealed class ForegroundWatcher : IDisposable
     };
 
     private readonly Thread thread_;
+    private readonly ManualResetEventSlim ready_ = new();
     private WinEventProc? proc_; // kept alive while the hook exists
-    private uint threadId_;
+    private volatile uint threadId_;
+    private volatile bool disposed_;
 
     /// <summary>Raised on the watcher thread whenever another window comes to the foreground.</summary>
     public event Action? Changed;
@@ -58,16 +61,20 @@ public sealed class ForegroundWatcher : IDisposable
     private void Run()
     {
         threadId_ = GetCurrentThreadId();
-        proc_ = (_, _, _, _, _, _, _) => Changed?.Invoke();
+        PeekMessage(out _, IntPtr.Zero, 0, 0, 0 /* PM_NOREMOVE */); // ensure message queue exists before Dispose() can post WM_QUIT
+        ready_.Set();
+        if (disposed_) return;
+
+        proc_ = (_, _, _, _, _, _, _) => { if (!disposed_) Changed?.Invoke(); };
         var h1 = SetWinEventHook(EventSystemForeground, EventSystemForeground, IntPtr.Zero, proc_, 0, 0, 0);
         var h2 = SetWinEventHook(EventSystemMinimizeEnd, EventSystemMinimizeEnd, IntPtr.Zero, proc_, 0, 0, 0);
-        while (GetMessage(out var msg, IntPtr.Zero, 0, 0) > 0)
+        while (!disposed_ && GetMessage(out var msg, IntPtr.Zero, 0, 0) > 0)
         {
             TranslateMessage(ref msg);
             DispatchMessage(ref msg);
         }
-        UnhookWinEvent(h1);
-        UnhookWinEvent(h2);
+        if (h1 != IntPtr.Zero) UnhookWinEvent(h1);
+        if (h2 != IntPtr.Zero) UnhookWinEvent(h2);
     }
 
     /// <summary>The foreground program, or null if a neutral shell surface (or nothing) is in front.</summary>
@@ -91,15 +98,15 @@ public sealed class ForegroundWatcher : IDisposable
         return new ForegroundApp(pid, name, key, Win32.ImagePath(pid), hwnd);
     }
 
-    public static bool IsRunning(int pid)
-    {
-        try { using var p = Process.GetProcessById(pid); return !p.HasExited; }
-        catch (ArgumentException) { return false; }
-        catch (InvalidOperationException) { return false; }
-    }
+    public static bool IsRunning(int pid) => Win32.IsProcessRunning(pid);
 
     public void Dispose()
     {
-        if (threadId_ != 0) PostThreadMessage(threadId_, WmQuit, IntPtr.Zero, IntPtr.Zero);
+        if (disposed_) return;
+        disposed_ = true;
+        ready_.Wait(TimeSpan.FromSeconds(1));
+        uint tid = threadId_;
+        if (tid != 0) PostThreadMessage(tid, WmQuit, IntPtr.Zero, IntPtr.Zero);
+        ready_.Dispose();
     }
 }

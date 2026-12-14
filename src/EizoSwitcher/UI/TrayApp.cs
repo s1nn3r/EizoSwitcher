@@ -27,7 +27,7 @@ internal sealed class TrayApp : IBlackout
     private AppSettings settings_;
     private SettingsWindow? settingsWindow_;
     private UpdateInfo? pendingUpdate_;
-    private bool updating_, welcomed_;
+    private bool updating_, welcomed_, exiting_, lastBalloonWasUpdate_;
 
     public TrayApp(Application app, AppSettings settings, bool justUpdated)
     {
@@ -51,7 +51,11 @@ internal sealed class TrayApp : IBlackout
             var hwnd = new WindowInteropHelper(menuHost_).Handle;
             OverlayWindow.SetWindowLong(hwnd, -20, OverlayWindow.GetWindowLong(hwnd, -20) | 0x00000080 /* WS_EX_TOOLWINDOW */);
         };
+        menuHost_.Closing += (_, _) => ExitApp();
         menuHost_.Show();
+
+        app_.SessionEnding += (_, _) => ExitApp();
+        app_.Exit += (_, _) => ExitApp();
 
         tray_ = new Forms.NotifyIcon { Icon = UI.Ui.TrayIcon(Forms.SystemInformation.SmallIconSize), Text = "EizoSwitcher", Visible = true };
         tray_.MouseUp += (_, e) =>
@@ -59,7 +63,11 @@ internal sealed class TrayApp : IBlackout
             if (e.Button == Forms.MouseButtons.Right) ShowMenu();
             else if (e.Button == Forms.MouseButtons.Left) ShowSettings();
         };
-        tray_.BalloonTipClicked += async (_, _) => { if (pendingUpdate_ != null && ConfirmUpdate(pendingUpdate_)) await InstallUpdateAsync(pendingUpdate_); };
+        tray_.BalloonTipClicked += async (_, _) =>
+        {
+            if (lastBalloonWasUpdate_ && pendingUpdate_ != null && ConfirmUpdate(pendingUpdate_))
+                await InstallUpdateAsync(pendingUpdate_);
+        };
 
         Autostart.Apply(settings_.StartWithWindows);
         engine_.Start();
@@ -81,7 +89,11 @@ internal sealed class TrayApp : IBlackout
         if (ui_.CheckAccess()) a(); else ui_.BeginInvoke(a);
     }
 
-    private void Notify(string message) => tray_.ShowBalloonTip(3000, "EizoSwitcher", message, Forms.ToolTipIcon.None);
+    private void Notify(string message, bool isUpdate = false)
+    {
+        lastBalloonWasUpdate_ = isUpdate;
+        tray_.ShowBalloonTip(3000, "EizoSwitcher", message, Forms.ToolTipIcon.None);
+    }
 
     // ---------------------------------------------------------------- tray menu
 
@@ -96,7 +108,7 @@ internal sealed class TrayApp : IBlackout
     }
 
     private void BuildMenu() => TrayMenu.Fill(menu_,
-        new TrayMenuState(displays_.Displays, State, engine_.Reasons, engine_.ActiveGame, engine_.ActiveProgram, settings_.Paused, pendingUpdate_, engine_.ActiveGameProcess),
+        new TrayMenuState(displays_.Displays, State, engine_.Reasons, engine_.ActiveGame, engine_.ActiveProgram, settings_.Paused, pendingUpdate_, engine_.ExcludableGame),
         new TrayMenuActions(
             SetMode: (d, index) => Task.Run(() => displays_.SetMode(d, index)).ContinueWith(_ => Ui(UpdateTooltip)),
             Blank: Show,
@@ -163,8 +175,10 @@ internal sealed class TrayApp : IBlackout
     private void RememberDisplays()
     {
         var s = settings_.Clone();
-        bool changed = false;
-        foreach (var d in displays_.Displays)
+        // Remote Desktop and disconnected sessions show virtual displays – they are not worth remembering
+        // (older versions did, so drop them once they are gone)
+        bool changed = s.Displays.RemoveAll(k => DisplayInfo.IsVirtualDisplay(k.Id, k.Name) && displays_.Displays.All(d => d.Id != k.Id)) > 0;
+        foreach (var d in Win32.IsRemoteSession() ? [] : displays_.Displays.Where(d => !d.IsVirtual))
         {
             var k = s.Displays.FirstOrDefault(x => x.Id == d.Id);
             if (k == null) { k = new KnownDisplay { Id = d.Id }; s.Displays.Add(k); changed = true; }
@@ -213,11 +227,33 @@ internal sealed class TrayApp : IBlackout
 
     private void ListenForShowRequests()
     {
-        var ev = new EventWaitHandle(false, EventResetMode.AutoReset, Program.ShowSettingsEvent);
-        new Thread(() => { while (ev.WaitOne()) Ui(ShowSettings); }) { IsBackground = true, Name = "ShowSettingsListener" }.Start();
+        var show = new EventWaitHandle(false, EventResetMode.AutoReset, Program.ShowSettingsEvent);
+        var exit = new EventWaitHandle(false, EventResetMode.AutoReset, Program.ExitEvent);
+        WaitHandle[] handles = [show, exit];
+        new Thread(() =>
+        {
+            using (show)
+            using (exit)
+            {
+                while (!exiting_)
+                {
+                    int idx = WaitHandle.WaitAny(handles);
+                    if (idx == 0) Ui(ShowSettings);
+                    else if (idx == 1) { Ui(ExitApp); return; }
+                }
+            }
+        }) { IsBackground = true, Name = "IpcListener" }.Start();
     }
 
     public void RefreshDisplays() => engine_.RequestRefresh();
+
+    public IDisposable SuspendEngine() => engine_.Suspend();
+
+    public void ForgetDisplay(string id)
+    {
+        var s = settings_.Clone();
+        if (s.Displays.RemoveAll(d => d.Id == id) > 0) ApplySettings(s);
+    }
 
     // ---------------------------------------------------------------- updates
 
@@ -238,7 +274,7 @@ internal sealed class TrayApp : IBlackout
             }
             else if (settings_.AutoInstallUpdates) await InstallUpdateAsync(update);
             else Notify(L.T("Version {0} ist verfügbar – zum Installieren hier oder im Tray-Menü klicken.",
-                            "Version {0} is available – click here or use the tray menu to install it.", update.Version));
+                            "Version {0} is available – click here or use the tray menu to install it.", update.Version), isUpdate: true);
         }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
         {
@@ -297,6 +333,8 @@ internal sealed class TrayApp : IBlackout
 
     private void ExitApp()
     {
+        if (exiting_) return;
+        exiting_ = true;
         updateTimer_.Stop();
         engine_.Dispose();
         foreach (var w in overlays_.Values.ToList()) w.Close();
@@ -304,7 +342,7 @@ internal sealed class TrayApp : IBlackout
         tray_.Dispose();
         displays_.Dispose();
         Log.Write("EizoSwitcher stopped");
-        app_.Shutdown();
+        if (!ui_.HasShutdownStarted) app_.Shutdown();
     }
 }
 
@@ -337,7 +375,10 @@ internal sealed class OverlayWindow : Window
         };
         Content = new Grid { Background = Brushes.Black, Children = { hint } };
         MouseDown += (_, _) => Close();
-        Loaded += (_, _) => Task.Delay(3000).ContinueWith(_ => Dispatcher.Invoke(() => hint.Text = ""));
+        var hideHint = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        hideHint.Tick += (_, _) => { hideHint.Stop(); hint.Text = ""; };
+        Loaded += (_, _) => hideHint.Start();
+        Closed += (_, _) => hideHint.Stop();
 
         // position in physical pixels – independent of the per-monitor DPI scaling
         SourceInitialized += (_, _) =>

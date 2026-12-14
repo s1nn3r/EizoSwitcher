@@ -16,28 +16,43 @@ public static class L
         ("it", "Italiano"), ("nl", "Nederlands"), ("pl", "Polski"), ("pt", "Português"),
     ];
 
-    private static string current_ = Detect();
-    private static Dictionary<string, string>? table_ = Load(current_);
+    private sealed record Locale(string Code, Dictionary<string, string>? Table);
+
+    private static volatile Locale locale_ = CreateLocale(Detect());
 
     /// <summary>Active language code, e.g. "de".</summary>
-    public static string Current => current_;
+    public static string Current => locale_.Code;
 
     /// <summary>Selects a language; null/empty = system language (override: EIZOSWITCHER_LANG).</summary>
     public static void Set(string? code)
     {
-        current_ = !string.IsNullOrEmpty(code) && Languages.Any(l => l.Code == code) ? code : Detect();
-        table_ = Load(current_);
+        string resolved = !string.IsNullOrEmpty(code) && Languages.Any(l => l.Code == code) ? code : Detect();
+        locale_ = CreateLocale(resolved);
     }
 
-    public static string T(string de, string en) => current_ switch
+    public static string T(string de, string en)
     {
-        "de" => de,
-        "en" => en,
-        _ => table_ != null && table_.TryGetValue(en, out var t) && t.Length > 0 ? t : en,
-    };
+        var loc = locale_;
+        return loc.Code switch
+        {
+            "de" => de,
+            "en" => en,
+            _ => loc.Table != null && loc.Table.TryGetValue(en, out var t) && t.Length > 0 ? t : en,
+        };
+    }
 
-    public static string T(string de, string en, params object?[] args) =>
-        string.Format(CultureInfo.CurrentCulture, T(de, en), args);
+    public static string T(string de, string en, params object?[] args)
+    {
+        string template = T(de, en);
+        try { return string.Format(CultureInfo.CurrentCulture, template, args); }
+        catch (FormatException)
+        {
+            try { return string.Format(CultureInfo.CurrentCulture, en, args); }
+            catch (FormatException) { return en; }
+        }
+    }
+
+    private static Locale CreateLocale(string code) => new(code, Load(code));
 
     private static string Detect()
     {

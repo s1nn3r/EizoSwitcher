@@ -54,6 +54,9 @@ public sealed class GameSettings
     /// <summary>Launchers, helpers and fullscreen apps that are not games.</summary>
     public static string[] DefaultExclusions => [.. Exclusions1, .. Exclusions2, .. Exclusions3];
 
+    public bool IsExcluded(string normalizedKey) =>
+        ExcludedProcesses.Any(x => ProcessNames.Normalize(x) == normalizedKey);
+
     /// <summary>Adds default exclusions introduced after this list was created. Returns true if anything changed.</summary>
     public bool UpgradeExclusions()
     {
@@ -142,10 +145,11 @@ public sealed class AppSettings
                 return s;
             }
         }
-        catch (Exception e) when (e is JsonException or IOException)
+        catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException)
         {
             Log.Write($"settings.json unreadable, starting with defaults: {e.Message}");
-            try { File.Copy(FilePath, FilePath + ".broken", true); } catch (IOException) { }
+            try { File.Copy(FilePath, FilePath + ".broken", true); }
+            catch (Exception copyEx) when (copyEx is IOException or UnauthorizedAccessException) { }
         }
         var fresh = new AppSettings();
         fresh.Games.UpgradeExclusions();
@@ -172,7 +176,6 @@ public static class Links
 
 public static class ProcessNames
 {
-    /// <summary>"C:\x\Photoshop.EXE" / "Photoshop" -> "photoshop"</summary>
     /// <summary>"C:\x\Photoshop.exe" -> "Photoshop" (keeps dots in names like "Battle.net")</summary>
     public static string Base(string name)
     {
@@ -180,6 +183,7 @@ public static class ProcessNames
         return name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? name[..^4] : name;
     }
 
+    /// <summary>"C:\x\Photoshop.EXE" / "Photoshop" -> "photoshop"</summary>
     public static string Normalize(string name)
     {
         name = Path.GetFileName(name.Trim());

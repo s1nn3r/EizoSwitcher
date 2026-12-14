@@ -17,6 +17,7 @@ internal sealed class ProcessPickerWindow : Window
     private readonly CheckBox windowsOnly_ = new() { Content = L.T("Nur Programme mit Fenster", "Only programs with a window"), IsChecked = true, Margin = new Thickness(16, 0, 0, 0) };
     private readonly System.Windows.Controls.ListView list_ = new() { SelectionMode = SelectionMode.Multiple };
     private List<Entry> all_ = [];
+    private CancellationTokenSource? loadCts_;
 
     public List<Entry> Selected { get; } = [];
 
@@ -61,6 +62,7 @@ internal sealed class ProcessPickerWindow : Window
         windowsOnly_.Unchecked += (_, _) => Filter();
         PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) DialogResult = false; };
         Loaded += (_, _) => { Load(); search_.Focus(); };
+        Closed += (_, _) => { loadCts_?.Cancel(); loadCts_?.Dispose(); loadCts_ = null; };
     }
 
     private void Accept()
@@ -69,29 +71,60 @@ internal sealed class ProcessPickerWindow : Window
         DialogResult = true;
     }
 
-    private void Load()
+    private async void Load()
     {
+        loadCts_?.Cancel();
+        loadCts_?.Dispose();
+        var cts = loadCts_ = new CancellationTokenSource();
+        var ct = cts.Token;
         Cursor = Cursors.Wait;
-        Task.Run(() =>
+        try
         {
-            int own = Environment.ProcessId;
-            var entries = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
-            foreach (var p in Process.GetProcesses())
+            var loaded = await Task.Run(() =>
             {
-                using (p)
+                int own = Environment.ProcessId;
+                var entries = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
+                foreach (var p in Process.GetProcesses())
                 {
-                    if (p.Id <= 4 || p.Id == own) continue;
-                    string? path = ProcessWatcher.PathOf(p);
-                    string exe = System.IO.Path.GetFileName(path) ?? p.ProcessName + ".exe";
-                    string title = "";
-                    try { title = p.MainWindowTitle; } catch (InvalidOperationException) { }
-                    string key = path ?? exe;
-                    if (entries.TryGetValue(key, out var known) && known.WindowTitle.Length >= title.Length) continue;
-                    entries[key] = new Entry(exe, path, Shell.Describe(path, System.IO.Path.GetFileNameWithoutExtension(exe)), title);
+                    using (p)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        if (p.Id <= 4 || p.Id == own) continue;
+                        string? path = ProcessWatcher.PathOf(p);
+                        string? exe = System.IO.Path.GetFileName(path);
+                        if (string.IsNullOrEmpty(exe))
+                        {
+                            try { exe = p.ProcessName + ".exe"; }
+                            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { continue; }
+                        }
+                        string title = "";
+                        try { title = p.MainWindowTitle; } catch (InvalidOperationException) { }
+                        string key = path ?? exe;
+                        if (entries.TryGetValue(key, out var known) && known.WindowTitle.Length >= title.Length) continue;
+                        entries[key] = new Entry(exe, path, Shell.Describe(path, System.IO.Path.GetFileNameWithoutExtension(exe)), title);
+                    }
                 }
-            }
-            return entries.Values.OrderBy(e => e.Description, StringComparer.CurrentCultureIgnoreCase).ToList();
-        }).ContinueWith(t => Dispatcher.Invoke(() => { all_ = t.Result; Cursor = null; Filter(); }));
+                var ordered = entries.Values.OrderBy(e => e.Description, StringComparer.CurrentCultureIgnoreCase).ToList();
+                // warm icon cache off the UI thread (icons are frozen and thread-safe)
+                foreach (var e in ordered)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (e.Path != null) ExeIcons.For(e.Path);
+                }
+                return ordered;
+            }, ct);
+
+            if (ct.IsCancellationRequested || !IsLoaded) return;
+            all_ = loaded;
+            Cursor = null;
+            Filter();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception e)
+        {
+            Log.Write($"Process picker failed: {e.Message}");
+            if (IsLoaded) Cursor = null;
+        }
     }
 
     private void Filter()
@@ -167,6 +200,7 @@ internal sealed class OffWizardWindow : Window
     private readonly DisplayInfo display_;
     private readonly List<string> methods_;
     private int step_ = -1;
+    private bool closed_;
     private readonly TextBlock heading_ = new() { FontSize = 20, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock text_ = new() { FontSize = 14, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0) };
     private readonly StackPanel buttons_ = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 20, 0, 0) };
@@ -196,6 +230,7 @@ internal sealed class OffWizardWindow : Window
         body.Children.Add(ring_);
         body.Children.Add(buttons_);
         Content = body;
+        Closed += (_, _) => closed_ = true;
 
         Intro();
     }
@@ -253,6 +288,7 @@ internal sealed class OffWizardWindow : Window
             }
         });
 
+        if (closed_) return;
         ring_.Visibility = Visibility.Collapsed;
         heading_.Text = L.T("War {0} gerade aus?", "Was {0} off just now?", display_.Name);
         text_.Text = OffMethod.Text(method);

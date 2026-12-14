@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Builds, signs and optionally publishes an EizoSwitcher release.
 
@@ -65,6 +65,14 @@ function Hash([string]$file) {
 }
 
 # start clean, but keep hand-written release notes
+if (Get-Command python -ErrorAction SilentlyContinue) {
+    Write-Host "== Checking translations" -ForegroundColor Cyan
+    python "$root\tools\extract_strings.py" --check
+    if ($LASTEXITCODE) { throw 'translation check failed (run tools\extract_strings.py --check)' }
+}
+Write-Host "== Running tests" -ForegroundColor Cyan
+dotnet test "$root\tests\EizoSwitcher.Tests\EizoSwitcher.Tests.csproj" -c Release --nologo -v q
+if ($LASTEXITCODE) { throw 'tests failed' }
 Get-ChildItem $out -Exclude 'notes.md' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
 New-Item -ItemType Directory -Force $pkg | Out-Null
 
