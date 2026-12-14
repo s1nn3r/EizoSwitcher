@@ -26,12 +26,12 @@ public sealed partial class GameDetector
     public IReadOnlyList<string> Libraries { get { Rescan(); return libraries_; } }
 
     /// <summary>Returns the game's name if the foreground program is a game, else null.</summary>
-    public string? Detect(ForegroundApp fg, GameSettings s)
+    public string? Detect(ForegroundApp fg, GameSettings s, bool allowBorderless = true)
     {
         Rescan();
         if (IsExcluded(fg.Key, s)) return null;
         if (s.DetectExclusiveFullscreen && Win32.IsExclusiveFullscreen()) return fg.Name;
-        if (s.DetectBorderlessFullscreen && Win32.IsFullscreenWindow(fg.Window)) return fg.Name;
+        if (allowBorderless && s.DetectBorderlessFullscreen && Win32.IsFullscreenWindow(fg.Window)) return fg.Name;
         if (fg.Path == null) return null;
         if (s.UseWindowsGameList && windowsGames_.Contains(fg.Path)) return fg.Name;
         var roots = (s.UseLauncherLibraries ? libraries_ : [])

@@ -171,6 +171,27 @@ public sealed class CoreAndServicesTests
     }
 
     [Fact]
+    public void SwitchEngine_AllowsBorderlessFullscreen_SkipsBlackAndOffDisplays()
+    {
+        var games = new GameSettings
+        {
+            Actions = new Dictionary<string, string>
+            {
+                ["main"] = "sRGB",
+                ["side1"] = DisplayAction.Black,
+                ["side2"] = DisplayAction.Off,
+            },
+        };
+        DisplayInfo Make(string id) => new(id, id, "EIZO", id, @"\\.\DISPLAY1", 0, 0, 1920, 1080, id == "main");
+
+        Assert.True(SwitchEngine.AllowsBorderlessFullscreen(Make("main"), games));
+        Assert.True(SwitchEngine.AllowsBorderlessFullscreen(Make("other"), games));
+        Assert.True(SwitchEngine.AllowsBorderlessFullscreen(null, games));
+        Assert.False(SwitchEngine.AllowsBorderlessFullscreen(Make("side1"), games));
+        Assert.False(SwitchEngine.AllowsBorderlessFullscreen(Make("side2"), games));
+    }
+
+    [Fact]
     public void Localization_FormatFallbackHandlesBrokenTemplate()
     {
         // Even if a template had mismatched braces, L.T must not throw

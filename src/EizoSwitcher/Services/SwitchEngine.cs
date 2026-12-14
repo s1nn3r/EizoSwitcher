@@ -155,8 +155,20 @@ public sealed class SwitchEngine : IDisposable
         if (fg != null) app_ = fg;
         else if (app_ != null && !ForegroundWatcher.IsRunning(app_.Pid)) app_ = null;
 
+        // displays we disconnected are no longer listed by Windows – keep evaluating them (and keep their DeviceName if USB-only)
+        var all = displays_.Displays.Select(d =>
+            d.DeviceName.Length == 0 && off_.TryGetValue(d.Id, out var prevOff)
+                ? prevOff.Display with { Eizo = d.Eizo }
+                : d).ToList();
+        foreach (var (d, _) in off_.Values) if (all.All(x => x.Id != d.Id)) all.Add(d);
+
         var rules = app_ == null ? [] : RulesFor(s, app_);
-        string? game = app_ != null && s.Games.Enabled ? Games.Detect(app_, s.Games) : null;
+        string? appDisplay = app_ != null ? Win32.MonitorDevice(app_.Window) : null;
+        var hostDisplay = appDisplay == null ? null : all.FirstOrDefault(d => d.DeviceName.Equals(appDisplay, StringComparison.OrdinalIgnoreCase));
+        // program rules take precedence over game detection; borderless fullscreen on a display configured to go black/off is not a game
+        string? game = app_ != null && rules.Count == 0 && s.Games.Enabled
+            ? Games.Detect(app_, s.Games, AllowsBorderlessFullscreen(hostDisplay, s.Games))
+            : null;
 
         // a program with its own rule (or a game) takes over; it keeps its color modes until it exits
         if (rules.Count > 0 || game != null) (owner_, ownerGame_) = (app_, game);
@@ -182,14 +194,7 @@ public sealed class SwitchEngine : IDisposable
             lastGame_ = null;
 
         // never blank or turn off the display that shows the game itself
-        string? gameDisplay = game != null && app_ != null ? Win32.MonitorDevice(app_.Window) : null;
-
-        // displays we disconnected are no longer listed by Windows – keep evaluating them (and keep their DeviceName if USB-only)
-        var all = displays_.Displays.Select(d =>
-            d.DeviceName.Length == 0 && off_.TryGetValue(d.Id, out var prevOff)
-                ? prevOff.Display with { Eizo = d.Eizo }
-                : d).ToList();
-        foreach (var (d, _) in off_.Values) if (all.All(x => x.Id != d.Id)) all.Add(d);
+        string? gameDisplay = game != null ? appDisplay : null;
 
         var reasons = new Dictionary<string, string>();
         bool offChanged = false;
@@ -242,6 +247,13 @@ public sealed class SwitchEngine : IDisposable
         Reasons = reasons;
         if (changed) StateChanged?.Invoke();
     }
+
+    /// <summary>A display configured to go black or turn off during games is a secondary monitor,
+    /// so a borderless fullscreen window on it is not treated as a game.</summary>
+    internal static bool AllowsBorderlessFullscreen(DisplayInfo? display, GameSettings games) =>
+        display == null
+        || !games.Actions.TryGetValue(display.Id, out var action)
+        || action is not (DisplayAction.Black or DisplayAction.Off);
 
     /// <summary>Color mode of the program in the background (black/off only apply in the foreground).</summary>
     private (string Action, string Reason) BackgroundMode(DisplayInfo d, List<ProcessRule> ownerRules, AppSettings s)
