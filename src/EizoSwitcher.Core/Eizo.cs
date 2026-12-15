@@ -15,9 +15,12 @@ public static class Eizo
     const byte RidSet = 0x02, RidGet = 0x03, RidPin = 0x06, RidIdentity = 0x08;
     const int ShortPayload = 38; // report 0x02/0x03 size without report ID
 
-    /// <summary>True if this HID collection exposes EIZO's control protocol (usage page 0xFF30, short reports).</summary>
+    /// <summary>
+    /// True if this HID collection exposes EIZO's control protocol: feature values on usage page 0xFF30, short reports.
+    /// The top-level collection itself is on the USB Monitor page (0x0080), so check the feature value caps, not caps.UsagePage.
+    /// </summary>
     public static bool IsSupported(EizoHidDevice d) =>
-        d.UsagePage == ControlUsagePage && d.FeatureReportLength >= ShortPayload + 1;
+        d.FeatureReportLength >= ShortPayload + 1 && d.FeatureValues.Any(c => c.UsagePage == ControlUsagePage);
 
     public static ushort Pin(EizoHidDevice d)
     {
